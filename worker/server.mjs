@@ -63,6 +63,12 @@ function clean(record,id) {
   const monthlyStories=record.type==='Aylık' ? (record.monthlyStories ?? null) : null;
   const monthlyReels=record.type==='Aylık' ? (record.monthlyReels ?? null) : null;
   if (!validTarget(weeklyStories) || !validTarget(monthlyStories) || !validTarget(monthlyReels)) return null;
+  const paymentPlan=record.paymentPlan??[];
+  const amount=value=>typeof value==='string' && (value==='' || (/^\d+(?:\.\d{1,2})?$/.test(value) && Number(value)<=1000000000));
+  if(!Array.isArray(paymentPlan)||paymentPlan.length>1200||paymentPlan.some(month=>!month||!date(month.due)||!amount(month.amount)||!options.payments.includes(month.status))) return null;
+  const monthlyAmount=record.monthlyAmount??'';
+  const paymentCurrency=record.paymentCurrency??'';
+  if(!amount(monthlyAmount)||!string(paymentCurrency,12)) return null;
   const items=[];
   for (const item of record.items) {
     if (!item || !options.kinds.includes(item.kind) || !optionalDate(item.due) || !optionalDate(item.actual) || !link(item.url)) return null;
@@ -73,7 +79,7 @@ function clean(record,id) {
       ...(content?{content:{id:content.id,name:content.name,size:content.size}}:{})});
   }
   const {name,handle,brand,type,start,end,tracking,payment,notes}=record;
-  return {id,name,handle,brand,type,start,end,tracking,payment,paymentStatus,notes,items,weeklyStories,monthlyStories,monthlyReels};
+  return {id,name,handle,brand,type,start,end,tracking,payment,paymentStatus,notes,items,weeklyStories,monthlyStories,monthlyReels,paymentPlan,monthlyAmount,paymentCurrency};
 }
 const recordId = /^[a-f0-9-]{36}$/;
 async function restore(request, db) {
@@ -143,11 +149,6 @@ export default {
     if(request.method==='GET' && url.pathname==='/') return asset(PAGE,'text/html; charset=utf-8');
     if(request.method==='GET' && url.pathname==='/app.js') return asset(CLIENT,'application/javascript; charset=utf-8');
     try {
-      const content=contentRoute.exec(url.pathname);
-      if(content && !content[1]) {
-        if(request.method!=='GET' && request.headers.get('Origin')!==url.origin) return json({error:'Erişim reddedildi'},403);
-        return await contentRequest(request,env,url,content);
-      }
       if(url.pathname==='/api/brands') {
         if(request.method==='GET') return json(await listBrands(env.DB));
         if(['POST','PUT','DELETE'].includes(request.method)) {

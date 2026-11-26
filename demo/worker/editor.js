@@ -1,3 +1,8 @@
+function paymentSummary(record) {
+  return record.paymentPlan?.length
+    ? record.paymentPlan.filter(month=>month.status==='paid').length+'/'+record.paymentPlan.length+' ay ödendi'
+    : paymentLabels[record.paymentStatus];
+}
 const editorLinkKey = location.pathname.match(/^\/edit\/access\/([A-Za-z0-9_-]{43})$/)?.[1];
 const $ = id => document.getElementById(id);
 const brandColors = new Map([['FastDrama','#d65075'],['Yemek Market','#eb654c'],['Amore','#9564e2']]);
@@ -11,6 +16,8 @@ const targetFields = ['weeklyStories','monthlyStories','monthlyReels'];
 const syncTargets = () => {
   const monthly = form.elements.type.value === 'Aylık';
   $('monthlyTargets').hidden = !monthly;
+  $('paymentSchedule').hidden = !monthly;
+  form.elements.paymentStatus.closest('label').hidden=monthly;
   $('monthlyTargets').disabled = !monthly;
 };
 form.elements.type.onchange = syncTargets;
@@ -65,7 +72,7 @@ function render() {
       '</span></td><td>'+escape(record.type)+'<small>'+stamp(record.start)+(record.end?' – '+stamp(record.end):'')+'</small></td><td><strong>'+done+'/'+total+'</strong>'+
       '<div class="track"><i style="width:'+(total?done/total*100:0)+'%"></i></div><small>'+story+' Story · '+(total-story)+' Reels</small>'+targetSummary(record)+'</td><td>'+
       (late?'<strong class="late">'+late+' gecikti</strong><small>'+stamp(next)+'</small>':next?stamp(next):total&&done===total?'<span class="ok">Tamamlandı</span>':'—')+
-      '</td><td><span class="chip '+(record.paymentStatus==='paid'?'ok':'')+'">'+paymentLabels[record.paymentStatus]+'</span></td><td><button data-edit="'+escape(record.id)+'">Aç</button></td></tr>';
+      '</td><td><span class="chip '+(record.paymentStatus==='paid'?'ok':'')+'">'+escape(paymentSummary(record))+'</span></td><td><button data-edit="'+escape(record.id)+'">Aç</button></td></tr>';
     }).join('')+'</tbody></table>';
 }
 let activeUploads=0;
@@ -145,6 +152,12 @@ function open(record, draft=false) {
   form.elements.brand.replaceChildren(...brandNames().map(name=>new Option(name,name)));
   for (const key of fields) form.elements[key].value=values[key]||(key==='paymentStatus'?'pending':'');
   for (const key of targetFields) form.elements[key].value=values[key]??'';
+  paymentPlan=structuredClone(values.paymentPlan||[]);
+  if(!paymentPlan.length && values.type==='Aylık') paymentPlan=[{due:values.start||today(),amount:'',status:values.paymentStatus||'pending'}];
+  form.elements.contractMonths.value=paymentPlan.length||1;
+  form.elements.monthlyAmount.value=values.monthlyAmount??'';
+  form.elements.paymentCurrency.value=values.paymentCurrency||'';
+  renderPayments();
   syncTargets();
   $('items').replaceChildren();
   for (const item of values.items||[]) addItem(item);
@@ -191,7 +204,7 @@ function shift(value) {
   target.setUTCDate(Math.min(last,day));
   return target.toISOString().slice(0,10);
 }
-$('renew').onclick=()=>open({...edit,paymentStatus:'pending',start:shift(edit.start),end:shift(edit.end),
+$('renew').onclick=()=>open({...edit,paymentStatus:'pending',paymentPlan:[],start:shift(edit.start),end:shift(edit.end),
   items:edit.items.map(item=>({...item,due:shift(item.due),actual:'',url:'',content:undefined}))},true);
 form.onsubmit=event=>{
   event.preventDefault();
@@ -205,6 +218,11 @@ form.onsubmit=event=>{
       data[key]=Number.isNaN(value)?null:value;
     }
   }
+  readPayments();
+  data.paymentPlan=data.type==='Aylık'?paymentPlan:[];
+  data.monthlyAmount=form.elements.monthlyAmount.value;
+  data.paymentCurrency=form.elements.paymentCurrency.value.trim();
+  if(data.paymentPlan.length) data.paymentStatus=data.paymentPlan.every(month=>month.status==='paid')?'paid':data.paymentPlan.some(month=>month.status!=='pending')?'half':'pending';
   data.items=[...$('items').children].map(row=>({...Object.fromEntries([...row.querySelectorAll('[data-field]')].map(input=>[input.dataset.field,input.value.trim()])),content:row.content}));
   data.id=edit?.id || form.dataset.newId || crypto.randomUUID();
   form.dataset.newId=data.id;
@@ -303,3 +321,56 @@ brandForm.onsubmit=event=>{event.preventDefault();saveBrand($('brandPicker').val
 $('deleteBrand').onclick=()=>{if(confirm('Bu marka silinsin mi?')) saveBrand('DELETE');};
 render();
 load();
+let paymentPlan=[];
+function monthDate(start,index) {
+  const [year,month,day]=start.split('-').map(Number);
+  const date=new Date(Date.UTC(year,month-1+index,1));
+  const last=new Date(Date.UTC(date.getUTCFullYear(),date.getUTCMonth()+1,0)).getUTCDate();
+  date.setUTCDate(Math.min(day,last));
+  return date.toISOString().slice(0,10);
+}
+function readPayments() {
+  paymentPlan=[...$('paymentRows').children].map(row=>({
+    due:row.querySelector('[data-pay=due]').value,
+    amount:row.querySelector('[data-pay=amount]').value,
+    status:row.querySelector('[data-pay=status]').value
+  }));
+}
+function paymentMonth(value) {
+  return value ? new Intl.DateTimeFormat('tr-TR',{month:'long',year:'numeric',timeZone:'UTC'}).format(new Date(value+'T00:00:00Z')) : '';
+}
+function renderPayments() {
+  $('paymentRows').innerHTML=paymentPlan.map((month,index)=>'<div class="payment-row"><div><strong>'+(index+1)+'. ay</strong><p class="payment-month">'+escape(paymentMonth(month.due))+'</p><p class="payment-amount">'+escape((month.amount||'—')+' '+form.elements.paymentCurrency.value)+'</p></div><label>Ödeme tarihi<input type="date" data-pay="due" required value="'+escape(month.due)+'"></label><label>Tutar<input type="number" data-pay="amount" min="0" step="0.01" value="'+escape(month.amount)+'"></label><label>Durum<select data-pay="status">'+Object.entries(paymentLabels).map(([value,label])=>'<option value="'+value+'"'+(value===month.status?' selected':'')+'>'+label+'</option>').join('')+'</select></label></div>').join('');
+}
+function resizePayments() {
+  readPayments();
+  const count=Number(form.elements.contractMonths.value);
+  if(!Number.isSafeInteger(count)||count<1||count>1200||!form.elements.start.value) return;
+  if(count<paymentPlan.length && paymentPlan.slice(count).some(month=>month.status!=='pending'||month.amount!=='')) {
+    if(!confirm('Kaldırılacak aylarda ödeme bilgileri var. Süre kısaltılsın mı?')) {
+      form.elements.contractMonths.value=paymentPlan.length;
+      return;
+    }
+  }
+  paymentPlan=Array.from({length:count},(_,index)=>paymentPlan[index]||{
+    due:monthDate(form.elements.start.value,index),
+    amount:form.elements.monthlyAmount.value,
+    status:'pending'
+  });
+  renderPayments();
+}
+$('paymentRows').oninput=()=>{
+  readPayments();
+  [...$('paymentRows').children].forEach((row,index)=>{
+    row.querySelector('.payment-month').textContent=paymentMonth(paymentPlan[index].due);
+    row.querySelector('.payment-amount').textContent=(paymentPlan[index].amount||'—')+' '+form.elements.paymentCurrency.value;
+  });
+};
+form.elements.paymentCurrency.oninput=()=>{readPayments();renderPayments();};
+form.elements.contractMonths.onchange=resizePayments;
+$('applyMonthlyAmount').onclick=()=>{
+  readPayments();
+  if(paymentPlan.some(month=>month.status!=='pending')&&!confirm('Ödenmiş ayların tutarı da güncellensin mi?')) return;
+  paymentPlan=paymentPlan.map(month=>({...month,amount:form.elements.monthlyAmount.value}));
+  renderPayments();
+};

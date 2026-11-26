@@ -1,3 +1,8 @@
+function paymentSummary(record) {
+  return record.paymentPlan?.length
+    ? record.paymentPlan.filter(month=>month.status==='paid').length+'/'+record.paymentPlan.length+' ay ödendi'
+    : paymentLabels[record.paymentStatus];
+}
 const $ = id => document.getElementById(id);
 const brandColors = new Map([['FastDrama','#d65075'],['Yemek Market','#eb654c'],['Amore','#9564e2']]);
 let registeredBrands = [...brandColors.keys()];
@@ -55,7 +60,7 @@ function render() {
       '</span></td><td>'+escape(record.type)+'<small>'+stamp(record.start)+(record.end?' – '+stamp(record.end):'')+'</small></td><td><strong>'+done+'/'+total+'</strong>'+
       '<div class="track"><i style="width:'+(total?done/total*100:0)+'%"></i></div><small>'+story+' Story · '+(total-story)+' Reels</small>'+targetSummary(record)+'</td><td>'+
       (late?'<strong class="late">'+late+' gecikti</strong><small>'+stamp(next)+'</small>':next?stamp(next):total&&done===total?'<span class="ok">Tamamlandı</span>':'—')+
-      '</td><td><span class="chip '+(record.paymentStatus==='paid'?'ok':'')+'">'+paymentLabels[record.paymentStatus]+'</span></td><td><button data-record="'+escape(record.id)+'">Detaylar</button></td></tr>';
+      '</td><td><span class="chip '+(record.paymentStatus==='paid'?'ok':'')+'">'+escape(paymentSummary(record))+'</span></td><td><button data-record="'+escape(record.id)+'">Detaylar</button></td></tr>';
     }).join('')+'</tbody></table>';
 }
 function link(value) {
@@ -66,10 +71,11 @@ function showDetails(record) {
   $('dialogTitle').textContent=record.name;
   const values=[
     ['Instagram hesabı',escape(record.handle)],['Marka',escape(record.brand)],['İş birliği türü',escape(record.type)],
-    ['Tarih',stamp(record.start)+(record.end?' – '+stamp(record.end):'')],['Ödeme durumu',escape(paymentLabels[record.paymentStatus])],
+    ['Tarih',stamp(record.start)+(record.end?' – '+stamp(record.end):'')],['Ödeme durumu',escape(paymentSummary(record))],
     ['Ödeme / komisyon koşulu',escape(record.payment)],['Özel takip bağlantısı',link(record.tracking)],
     ['Haftalık Story hedefi',escape(record.weeklyStories)],['Aylık Story hedefi',escape(record.monthlyStories)],['Aylık Reels hedefi',escape(record.monthlyReels)],['Not',escape(record.notes)]
   ];
+  if(record.paymentPlan?.length) values.push(['Aylık ödemeler',record.paymentPlan.map((month,index)=>escape((index+1)+'. ay · '+stamp(month.due)+' · '+(month.amount||'—')+' '+(record.paymentCurrency||'')+' · '+paymentLabels[month.status])).join('<br>')]);
   const info=values.map(([label,value])=>'<div'+(label==='Not'?' class="full"':'')+'><dt>'+label+'</dt><dd>'+(value||'—')+'</dd></div>').join('');
   const posts=record.items.map(item=>'<tr><td>'+escape(item.kind)+'</td><td>'+stamp(item.due)+'</td><td>'+stamp(item.actual)+'</td><td>'+link(item.url)+'</td><td>'+(item.content && /^[a-f0-9-]{36}$/.test(item.content.id)?'<a href="/api/content/'+item.content.id+'">'+escape(item.content.name)+'</a>':'—')+'</td></tr>').join('');
   $('details').innerHTML='<dl class="grid details">'+info+'</dl><h2>Paylaşım planı</h2>'+
