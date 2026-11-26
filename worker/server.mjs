@@ -1,7 +1,7 @@
 const options = {
   types: ['Aylık','Tek seferlik'],
   kinds: ['Story','Reels'],
-  payments: ['pending','half','paid']
+  payments: ['pending','half','paid','cancelled']
 };
 function readRecord(row) {
   const record = JSON.parse(row.data);
@@ -63,12 +63,17 @@ function clean(record,id) {
   const monthlyStories=record.type==='Aylık' ? (record.monthlyStories ?? null) : null;
   const monthlyReels=record.type==='Aylık' ? (record.monthlyReels ?? null) : null;
   if (!validTarget(weeklyStories) || !validTarget(monthlyStories) || !validTarget(monthlyReels)) return null;
-  const paymentPlan=record.paymentPlan??[];
+  let paymentPlan=record.paymentPlan??[];
   const amount=value=>typeof value==='string' && (value==='' || (/^\d+(?:\.\d{1,2})?$/.test(value) && Number(value)<=1000000000));
-  if(!Array.isArray(paymentPlan)||paymentPlan.length>1200||paymentPlan.some(month=>!month||!date(month.due)||!amount(month.amount)||!options.payments.includes(month.status))) return null;
+  if(!Array.isArray(paymentPlan)||paymentPlan.length>1200||paymentPlan.some(month=>!month||!date(month.due)||!amount(month.amount)||!options.payments.includes(month.status) || (month.paidAmount!==undefined && (!amount(month.paidAmount)||Number(month.paidAmount)>Number(month.amount))))) return null;
   const monthlyAmount=record.monthlyAmount??'';
   const paymentCurrency=record.paymentCurrency??'';
   if(!amount(monthlyAmount)||!string(paymentCurrency,12)) return null;
+  const contractUntil=record.contractUntil??'';
+  const terminatedOn=record.terminatedOn??'';
+  if(!optionalDate(contractUntil)||!optionalDate(terminatedOn)|| (contractUntil&&contractUntil<record.start) || (terminatedOn&&terminatedOn<record.start)) return null;
+  if(terminatedOn) paymentPlan=paymentPlan.map(month=>month.due>terminatedOn && !['paid','cancelled'].includes(month.status)
+    ? {...month,status:'cancelled',paidAmount:month.status==='half'?(Math.round(Number(month.amount||0)*100)/200).toFixed(2):'0'}:month);
   const items=[];
   for (const item of record.items) {
     if (!item || !options.kinds.includes(item.kind) || !optionalDate(item.due) || !optionalDate(item.actual) || !link(item.url)) return null;
@@ -79,7 +84,7 @@ function clean(record,id) {
       ...(content?{content:{id:content.id,name:content.name,size:content.size}}:{})});
   }
   const {name,handle,brand,type,start,end,tracking,payment,notes}=record;
-  return {id,name,handle,brand,type,start,end,tracking,payment,paymentStatus,notes,items,weeklyStories,monthlyStories,monthlyReels,paymentPlan,monthlyAmount,paymentCurrency};
+  return {id,name,handle,brand,type,start,end,tracking,payment,paymentStatus,notes,items,weeklyStories,monthlyStories,monthlyReels,paymentPlan,monthlyAmount,paymentCurrency,contractUntil,terminatedOn};
 }
 const recordId = /^[a-f0-9-]{36}$/;
 async function restore(request, db) {
