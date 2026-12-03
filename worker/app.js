@@ -46,7 +46,7 @@ function render() {
   $('brands').innerHTML = '<small>Markalar</small>'+['',...brandNames()].map(name =>
     '<button data-brand="'+escape(name)+'" class="'+(brand===name?'active':'')+'" aria-pressed="'+(brand===name)+'">'+(name?dot(name):'▦')+' '+(escape(name)||'Tüm markalar')+'</button>').join('');
   if (!ready) return;
-  renderFinance();
+  if (!$('financePage').hidden) renderFinance();
   const query = $('search').value.trim().toLocaleLowerCase('tr');
   const month = $('month').value;
   const filtered = records.filter(record => (!brand || record.brand===brand) && (!$('filter').value || record.type===$('filter').value) &&
@@ -58,14 +58,21 @@ function render() {
   $('metrics').innerHTML = counts.map(([key,label,count])=>'<button class="metric" data-status="'+key+'" aria-pressed="'+(status===key)+'"><small>'+label+'</small><b>'+count+'</b></button>').join('');
   const shown = filtered.filter(record => !status || (status==='late' && overdue(record)) ||
     (status==='done' && published(record)) || (status==='waiting' && published(record)<record.items.length));
-  shown.sort((a,b)=>(dateOrder(a)||'9999').localeCompare(dateOrder(b)||'9999') || b.start.localeCompare(a.start));
+  const latestPeriods = new Map();
+  for (const record of shown) {
+    const key = record.type === 'Aylık' ? influencerKey(record) : record.id;
+    const current = latestPeriods.get(key);
+    if (!current || record.start > current.start) latestPeriods.set(key,record);
+  }
+  const rows = [...latestPeriods.values()];
+  rows.sort((a,b)=>(dateOrder(a)||'9999').localeCompare(dateOrder(b)||'9999') || b.start.localeCompare(a.start));
   if (!shown.length) {
     $('list').innerHTML = records.length ? '<div class="empty"><h3>Bu filtrelerle eşleşen iş birliği yok</h3><button data-reset>Filtreleri temizle</button></div>' :
       '<div class="empty"><h3>İlk iş birliğini ekle</h3><p>Influencer bilgilerini, markayı ve anlaştığınız paylaşımları kaydet.</p><button class="primary" data-add>+ İş birliği ekle</button></div>';
     return;
   }
   $('list').innerHTML = '<table class="table"><thead><tr><th>Influencer</th><th>Marka</th><th>Tür ve tarih</th><th>Paylaşım planı</th><th>Sıradaki paylaşım</th><th>Ödeme durumu</th><th></th></tr></thead><tbody>'+
-    shown.map(record=>{
+    rows.map(record=>{
       const total=record.items.length, done=published(record), late=overdue(record), next=dateOrder(record);
       const story=record.items.filter(item=>item.kind==='Story').length;
       return '<tr><td><strong>'+escape(record.name)+'</strong><small>'+escape(record.handle)+'</small></td><td><span class="chip">'+dot(record.brand)+escape(record.brand)+
@@ -82,7 +89,7 @@ function addItem(item={kind:'Story',due:'',actual:'',url:''}) {
     '<label>Planlanan tarih<input type="date" data-field="due"></label><label>Paylaşım tarihi<input type="date" data-field="actual"></label>'+
     '<label>Paylaşım bağlantısı<input type="url" maxlength="1000" data-field="url" placeholder="https://…"></label>'+
     '<label class="check"><input type="checkbox" '+(item.actual?'checked':'')+'> Paylaşıldı</label>'+
-    (safeUrl(item.url)?'<a href="'+safeUrl(item.url)+'" target="_blank" rel="noopener noreferrer">Kapatntıyı aç ↗</a>':'')+
+    (safeUrl(item.url)?'<a href="'+safeUrl(item.url)+'" target="_blank" rel="noopener noreferrer">Bağlantıyı aç ↗</a>':'')+
     '<button type="button" class="late">Paylaşımı sil</button>';
   for(const input of row.querySelectorAll('[data-field]')) input.value=item[input.dataset.field]||'';
   const actual=row.querySelector('[data-field=actual]'), check=row.querySelector('[type=checkbox]');
@@ -92,10 +99,33 @@ function addItem(item={kind:'Story',due:'',actual:'',url:''}) {
   row.content=item.content;
   $('items').append(row);
 }
+function influencerKey(record) {
+  const handle = (record.handle || '').trim().replace(/^@/, '').toLowerCase();
+  const name = record.name.trim().toLocaleLowerCase('tr');
+  return JSON.stringify([record.brand, handle ? 'handle' : 'name', handle || name]);
+}
+function historyFor(record) {
+  const key = influencerKey(record);
+  return records.filter(entry => entry.type === 'Aylık' && influencerKey(entry) === key)
+    .sort((a,b) => b.start.localeCompare(a.start));
+}
 function open(record, draft=false) {
   if (!ready || busy) return;
   edit=draft?null:record;
-  $('dialogTitle').textContent=edit?'İş birliğini düzenle':'Yeni iş birliği';
+  delete form.dataset.newId;
+  const periods=edit?.type==='Aylık'?historyFor(edit):[];
+  $('historyField').hidden=periods.length<2;
+  $('historyPeriod').replaceChildren(...periods.map(period=>new Option(
+    stamp(period.start)+(period.end?' – '+stamp(period.end):''),period.id)));
+  $('historyPeriod').value=edit?.id||'';
+  $('dialogTitle').textContent=edit?edit.name:'Yeni iş birliği';
+  $('recordMeta').hidden=!edit;
+  $('recordMeta').textContent=edit?[edit.handle,edit.brand,stamp(edit.start)+(edit.end?' – '+stamp(edit.end):'')].filter(Boolean).join(' · '):'';
+  $('recordProgress').textContent=edit && edit.items.length?published(edit)+' / '+edit.items.length+' paylaşıldı':'';
+  $('recordPaymentStatus').textContent=edit?paymentSummary(edit):'';
+  $('recordDetails').open=!edit;
+  $('recordPosts').open=Boolean(edit);
+  $('recordPayments').open=false;
   $('formNotice').textContent='';
   $('remove').hidden=!edit;
   $('renew').hidden=!edit || edit.type!=='Aylık';
@@ -155,14 +185,22 @@ function shift(value) {
 }
 $('renew').onclick=()=>open({...edit,paymentStatus:'pending',paymentPlan:[],contractUntil:'',terminatedOn:'',start:shift(edit.start),end:shift(edit.end),
   items:edit.items.map(item=>({...item,due:shift(item.due),actual:'',url:'',content:undefined}))},true);
+$('historyPeriod').onchange=()=>{
+  const period=records.find(record=>record.id===$('historyPeriod').value);
+  if (period) open(period);
+};
 $('remove').onclick=()=>{
   if(edit && confirm('Bu iş birliği ve paylaşım planı silinsin mi?')) mutate('DELETE','/api/records/'+edit.id);
 };
+form.addEventListener('invalid',event=>{
+  const section=event.target.closest('details');
+  if (section) section.open=true;
+},true);
 form.onsubmit=event=>{
   event.preventDefault();
   const data=Object.fromEntries(fields.map(key=>[key,form.elements[key].value.trim()]));
   if(!data.name) { $('formNotice').textContent='Influencer adını gir.'; return; }
-  if(data.end && data.end<data.start) { $('formNotice').textContent='Bitiş tarihi başlangıç tarihinden önce olamaz.'; return; }
+  if(data.end && data.end<data.start) { $('recordDetails').open=true; $('formNotice').textContent='Bitiş tarihi başlangıç tarihinden önce olamaz.'; return; }
   if (data.type==='Aylık') {
     for (const key of targetFields) {
       const value=form.elements[key].valueAsNumber;
@@ -184,7 +222,6 @@ form.onsubmit=event=>{
   form.dataset.newId=data.id;
   mutate('PUT','/api/records/'+data.id,data);
 };
-$('dialog').addEventListener('close',()=>{delete form.dataset.newId;});
 $('dialog').addEventListener('cancel',event=>{if(busy)event.preventDefault();});
 $('close').onclick=()=>$('dialog').close();
 $('addItem').onclick=()=>addItem();
@@ -381,12 +418,13 @@ function addMonths(value,count) {
   date.setUTCDate(Math.min(last,day));
   return date.toISOString().slice(0,10);
 }
-function daysUntil(value) {
-  return Math.round((Date.parse(value+'T00:00:00Z')-Date.parse(today()+'T00:00:00Z'))/86400000);
-}
 function contractEnd(record) {
   return record.contractUntil || record.end || (record.paymentPlan?.length && record.start
     ? addMonths(record.start,record.paymentPlan.length) : '');
+}
+
+function daysUntil(value) {
+  return Math.round((Date.parse(value+'T00:00:00Z')-Date.parse(today()+'T00:00:00Z'))/86400000);
 }
 function renderFinance() {
   const setOptions=(id,values,label)=>{
@@ -402,30 +440,29 @@ function renderFinance() {
     (!$('financePerson').value||r.id===$('financePerson').value) &&
     (!$('financeCurrency').value||currency(r)===$('financeCurrency').value));
   const month=$('financeMonth').value||today().slice(0,7);
+  $('financeMonth').value=month;
   const rows=chosen.flatMap(record=>(record.paymentPlan||[]).map((payment,index)=>({record,payment,index})))
     .filter(({payment})=>!month||payment.due.slice(0,7)===month)
     .sort((a,b)=>a.payment.due.localeCompare(b.payment.due));
-  const totals=new Map(),alerts=[];
+  const missing=rows.filter(({record,payment})=>payment.amount==='' || currency(record)==='Belirtilmedi').length;
+  $('financeMissing').hidden=missing===0;
+  $('financeMissing').textContent=missing
+    ? missing+' ödeme kaydında tutar veya para birimi eksik. Bu kayıtlar toplamların dışında. İş birliği kartından eksik bilgileri tamamla.'
+    : '';
+  const alerts=[];
   for(const {record,payment,index} of rows) {
-    const unit=currency(record);
-    const total=totals.get(unit)||{paid:0,remaining:0,cancelled:0,missing:0};
-    if(payment.amount==='') total.missing++;
-    const cents=Math.round(Number(payment.amount||0)*100);
-    if(payment.status==='cancelled') {const paid=Math.round(Number(payment.paidAmount||0)*100);total.paid+=paid;total.cancelled+=cents-paid;}
-    else {
-      const paid=payment.status==='paid'?cents:payment.status==='half'?Math.round(cents/2):0;
-      total.paid+=paid; total.remaining+=cents-paid;
-      const days=daysUntil(payment.due);
-      if(payment.status!=='paid' && days>=0&&days<=3) alerts.push(record.name+' · '+(index+1)+'. ay ödemesine '+days+' gün kaldı.');
+    const days=daysUntil(payment.due);
+    if(!['paid','cancelled'].includes(payment.status) && days>=0 && days<=3) {
+      alerts.push(record.name+' · '+(index+1)+'. ay ödemesine '+days+' gün kaldı.');
     }
-    totals.set(unit,total);
   }
   for(const record of chosen) {
     const end=contractEnd(record);
     if(!record.terminatedOn&&end&&daysUntil(end)>=0&&daysUntil(end)<=15) alerts.push(record.name+' · Sözleşmenin bitmesine '+daysUntil(end)+' gün kaldı.');
   }
   $('financeAlerts').textContent=alerts.join(' ');
-  const allRows=chosen.flatMap(record=>(record.paymentPlan||[]).map(payment=>({record,payment})));
+  const allRows=chosen.flatMap(record=>(record.paymentPlan||[]).map(payment=>({record,payment})))
+    .filter(({record,payment})=>payment.amount!=='' && currency(record)!=='Belirtilmedi');
   const nextMonth=addMonths(month+'-01',1).slice(0,7);
   const money=(cents,unit)=>{
     if(/^[A-Z]{3}$/.test(unit)) {
@@ -439,7 +476,7 @@ function renderFinance() {
       :payment.status==='paid'?total:payment.status==='half'?Math.round(total/2):0;
     return {total,paid,remaining:payment.status==='cancelled'?0:total-paid};
   };
-  const units=[...new Set(chosen.map(currency))];
+  const units=[...new Set(allRows.map(({record})=>currency(record)))];
   $('financeKpis').innerHTML=units.map(unit=>{
     const relevant=allRows.filter(row=>currency(row.record)===unit);
     let due=0,paid=0,late=0,next=0;
@@ -449,9 +486,9 @@ function renderFinance() {
       if(payment.due<today()) late+=a.remaining;
       if(m===nextMonth) next+=a.remaining;
     }
-    const cards=[['Bu ay ödenecek',due],['Bu ay ödendi',paid],['Gecikmiş ödemeler',late],['Gelecek ayın bütçesi',next]];
+    const cards=[['Seçili ayın kalan ödemesi',due],['Seçili ayın ödenen tutarı',paid],['Bugün itibarıyla geciken',late],['Gelecek ayın bütçesi',next]];
     return '<div><h2 class="kpi-currency">'+escape(unit)+'</h2><div class="kpi-grid">'+cards.map(([label,value])=>'<div class="finance-kpi"><small>'+label+'</small><strong>'+escape(money(value,unit))+'</strong></div>').join('')+'</div>';
-  }).join('')||'<p>Finans göstergeleri için aylık ödeme planı ekle.</p>';
+  }).join('')||'<p>Bu filtrelerde tutarı ve para birimi girilmiş ödeme yok.</p>';
   $('financeForecast').innerHTML=units.map(unit=>{
     const forecast=Array.from({length:6},(_,index)=>{
       const date=addMonths(month+'-01',index);
@@ -462,14 +499,17 @@ function renderFinance() {
     const max=Math.max(1,...forecast.map(point=>point.budget));
     return '<section class="forecast"><h2>Aylık ödeme tahmini · '+escape(unit)+'</h2><div class="forecast-grid">'+forecast.map(point=>'<div class="forecast-column"><strong>'+escape(money(point.budget,unit))+'</strong><div class="forecast-bar" style="height:'+Math.round(point.budget/max*120)+'px"></div><span>'+escape(new Intl.DateTimeFormat('tr-TR',{month:'short',year:'2-digit',timeZone:'UTC'}).format(new Date(point.date+'T00:00:00Z')))+'</span></div>').join('')+'</div></section>';
   }).join('');
-  $('financeTotals').innerHTML=[...totals].map(([unit,total])=>'<div class="finance-total"><strong>'+escape(unit)+'</strong><span>Ödenen '+(total.paid/100).toFixed(2)+'</span><span>Kalan '+(total.remaining/100).toFixed(2)+'</span><span>İptal '+(total.cancelled/100).toFixed(2)+'</span>'+(total.missing?'<small>'+total.missing+' tutar belirtilmemiş</small>':'')+'</div>').join('');
   $('financeRows').innerHTML='<table class="table"><thead><tr><th>Influencer / Marka</th><th>Ay</th><th>Ödeme tarihi</th><th>Tutar</th><th>Durum</th></tr></thead><tbody>'+rows.map(({record,payment,index})=>{
     const late=!['paid','cancelled'].includes(payment.status)&&daysUntil(payment.due)<0;
-    return '<tr class="'+(late?'finance-late':'')+'"><td>'+escape(record.name)+'<small>'+escape(record.brand)+'</small></td><td>'+(index+1)+'. ay</td><td>'+stamp(payment.due)+'</td><td>'+escape(payment.amount||'—')+' '+escape(currency(record))+'</td><td>'+(late?'Gecikti · ':'')+escape(payment.status==='cancelled'?'İptal':paymentLabels[payment.status])+'</td></tr>';
+    return '<tr class="'+(late?'finance-late':'')+'"><td>'+escape(record.name)+'<small>'+escape(record.brand)+'</small></td><td>'+(index+1)+'. ay</td><td>'+stamp(payment.due)+'</td><td>'+(payment.amount===''?'Tutar girilmedi':escape(payment.amount))+'<small>'+escape(currency(record)==='Belirtilmedi'?'Para birimi girilmedi':currency(record))+'</small>'+'</td><td>'+(late?'Gecikti · ':'')+escape(payment.status==='cancelled'?'İptal':paymentLabels[payment.status])+'</td></tr>';
   }).join('')+'</tbody></table>'+(rows.length?'':'<p>Bu filtrelerde aylık ödeme kaydı yok.</p>');
 }
 ['financeBrand','financePerson','financeCurrency','financeMonth'].forEach(id=>$(id).onchange=renderFinance);
-setInterval(()=>{if(ready) renderFinance();},60000);
+$('financeReset').onclick=()=>{
+  $('financeBrand').value=$('financePerson').value=$('financeCurrency').value=$('financeMonth').value='';
+  renderFinance();
+};
+setInterval(()=>{if(ready && !$('financePage').hidden) renderFinance();},60000);
 
 function setSection(finance) {
   $('financePage').hidden=!finance;
